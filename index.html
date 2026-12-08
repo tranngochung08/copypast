@@ -36,6 +36,9 @@
   #qr { margin:12px 0; background:#fff; display:inline-block; padding:8px; border-radius:8px; line-height:0; }
   #link { width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font-size:12px; }
   .hint { font-size:13px; color:var(--mut); }
+  ol.hint { padding-left:20px; } ol.hint li { margin-bottom:8px; cursor:default; background:none; border:0; padding:0; }
+  #ptopic { width:100%; max-width:340px; padding:8px; margin:6px 0; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font:12px ui-monospace,Consolas,monospace; }
+  code { background:var(--card); border:1px solid var(--line); border-radius:4px; padding:1px 5px; }
 </style>
 </head>
 <body>
@@ -58,6 +61,23 @@
     <div id="qr"></div>
     <input id="link" readonly>
     <div class="row"><button id="bLink">Copy link</button><button id="bNew">Tạo phòng mới</button></div>
+  </details>
+
+  <details id="sc">
+    <summary>Phím tắt iPhone: copy rồi gõ 2 lần lưng máy là gửi</summary>
+    <p class="hint">Làm một lần trên iPhone. Mở trang này trên iPhone (cùng phòng) để copy được mã kênh bên dưới.</p>
+    <ol class="hint">
+      <li>Mở app <b>Phím tắt</b> (Shortcuts) → dấu <b>+</b> → đặt tên “Gửi copypast”.</li>
+      <li>Thêm tác vụ <b>Lấy nội dung của URL</b> (Get Contents of URL). URL: <code>https://ntfy.sh</code></li>
+      <li>Bấm mũi tên mở rộng → Phương thức: <b>POST</b> → Nội dung yêu cầu: <b>JSON</b>.</li>
+      <li>Thêm trường mới kiểu <b>Văn bản</b>: khoá <code>topic</code>, giá trị là mã kênh này:<br>
+        <input id="ptopic" readonly> <button id="bTopic">Copy mã kênh</button></li>
+      <li>Thêm trường mới kiểu <b>Văn bản</b>: khoá <code>message</code>, giá trị chọn biến <b>Bảng nhớ tạm</b> (Clipboard).</li>
+      <li>(Tuỳ chọn) Thêm tác vụ <b>Hiển thị thông báo</b>: “Đã gửi”.</li>
+      <li>Cài đặt → Trợ năng → Cảm ứng → <b>Chạm vào mặt sau</b> → Chạm hai lần → chọn “Gửi copypast”.</li>
+      <li>Lần chạy đầu iOS hỏi quyền dán và quyền kết nối ntfy.sh → chọn <b>Luôn cho phép</b>.</li>
+    </ol>
+    <p class="hint">Lưu ý: gửi bằng Phím tắt <b>không mã hoá đầu-cuối</b> (máy chủ ntfy.sh thấy nội dung). Lệnh có mật khẩu thì để trống chỗ mật khẩu rồi gõ tay. Tối đa khoảng 4.000 byte mỗi lần.</p>
   </details>
 </main>
 
@@ -86,6 +106,8 @@
   try { localStorage.setItem('cp_secret', secret); } catch {}
   const me = hex(rand(4));
   const topic = 'cp_' + hex(await sha('topic:' + secret)).slice(0, 32);
+  // kênh thường (không mã hoá đầu-cuối) cho Phím tắt iPhone, vì Phím tắt không có AES
+  const ptopic = 'cpp_' + hex(await sha('plain:' + secret)).slice(0, 32);
   const key = await crypto.subtle.importKey('raw', await sha('key:' + secret), 'AES-GCM', false, ['encrypt', 'decrypt']);
 
   const seal = async obj => {
@@ -104,14 +126,14 @@
   const say = (t, err) => { $('msg').textContent = t; $('msg').className = err ? 'err' : ''; };
   const copy = async text => { await navigator.clipboard.writeText(text); };
 
-  function addItem(text, mine, ts, autoCopied) {
+  function addItem(text, mine, ts, autoCopied, viaShortcut) {
     const list = $('list');
     const empty = list.querySelector('.empty'); if (empty) empty.remove();
     const li = document.createElement('li');
     const pre = document.createElement('pre'); pre.textContent = text;
     const meta = document.createElement('div'); meta.className = 'meta';
     const left = document.createElement('span');
-    left.textContent = new Date(ts * 1000).toLocaleTimeString('vi-VN') + (mine ? ' · máy này gửi' : '');
+    left.textContent = new Date(ts * 1000).toLocaleTimeString('vi-VN') + (mine ? ' · máy này gửi' : '') + (viaShortcut ? ' · từ Phím tắt' : '');
     const right = document.createElement('span');
     if (autoCopied) { const b = document.createElement('b'); b.textContent = 'đã tự copy'; right.append(b); }
     meta.append(left, right); li.append(pre, meta);
@@ -147,14 +169,17 @@
   const seen = new Set();
   let n = 0;
   function listen() {
-    const es = new EventSource(RELAY + '/' + topic + '/sse?since=10m');
+    const es = new EventSource(RELAY + '/' + topic + ',' + ptopic + '/sse?since=10m');
     es.onopen = () => { $('st').textContent = 'đã nối'; $('st').className = 'on'; };
     es.onerror = () => { $('st').textContent = 'mất kết nối, đang nối lại…'; $('st').className = ''; };
     es.onmessage = async ev => {
       let m; try { m = JSON.parse(ev.data); } catch { return; }
       if (m.event !== 'message' || seen.has(m.id)) return;
       seen.add(m.id);
-      let p; try { p = await open(m.message); } catch { return; }
+      const plain = m.topic === ptopic;
+      let p;
+      if (plain) { if (!m.message) return; p = { t: m.message, s: '' }; }
+      else { try { p = await open(m.message); } catch { return; } }
       const mine = p.s === me;
       let auto = false;
       const isLive = Date.now() / 1000 - m.time < 15;
@@ -162,7 +187,7 @@
         try { await copy(p.t); auto = true; } catch {}
         document.title = '(' + (++n) + ') copypast';
       }
-      addItem(p.t, mine, m.time, auto);
+      addItem(p.t, mine, m.time, auto, plain);
     };
   }
   listen();
@@ -175,6 +200,8 @@
     $('qr').innerHTML = q.createSvgTag({ cellSize: 5, margin: 0 });
   } else { $('qr').remove(); }
   if (fresh) $('pair').open = true;
+  $('ptopic').value = ptopic;
+  $('bTopic').onclick = async () => { try { await copy(ptopic); say('Đã copy mã kênh.'); } catch { $('ptopic').select(); } };
   $('bLink').onclick = async () => { try { await copy(location.href); say('Đã copy link.'); } catch { $('link').select(); } };
   $('bNew').onclick = () => { try { localStorage.removeItem('cp_secret'); } catch {} location.hash = ''; location.reload(); };
 })();
