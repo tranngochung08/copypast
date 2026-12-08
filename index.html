@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>copypast</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#16181d; --mut:#6b7280; --line:#e2e5ea; --acc:#2563eb; --ok:#16a34a; --bad:#dc2626; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1115; --card:#181b21; --fg:#e8eaee; --mut:#9aa1ad; --line:#2a2f38; --acc:#5b8dff; --ok:#4ade80; --bad:#f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:16px; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
+  h1 { font-size:20px; margin:0; }
+  h2 { font-size:14px; color:var(--mut); font-weight:600; margin:20px 0 8px; text-transform:uppercase; letter-spacing:.04em; }
+  #st { font-size:13px; color:var(--mut); }
+  #st::before { content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--bad); margin-right:6px; }
+  #st.on::before { background:var(--ok); }
+  textarea { width:100%; min-height:110px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--fg); font:14px/1.4 ui-monospace,Consolas,Menlo,monospace; resize:vertical; }
+  .row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+  button { border:1px solid var(--line); background:var(--card); color:var(--fg); padding:10px 16px; border-radius:10px; font:inherit; cursor:pointer; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; flex:1; min-height:48px; }
+  #msg { min-height:20px; font-size:13px; color:var(--mut); margin-top:6px; }
+  #msg.err { color:var(--bad); }
+  ul { list-style:none; padding:0; margin:0; }
+  li { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:8px; cursor:pointer; }
+  li.new { border-color:var(--acc); }
+  li pre { margin:0 0 6px; white-space:pre-wrap; word-break:break-all; font:14px/1.4 ui-monospace,Consolas,Menlo,monospace; }
+  li .meta { display:flex; justify-content:space-between; font-size:12px; color:var(--mut); }
+  li .meta b { color:var(--ok); font-weight:600; }
+  .empty { color:var(--mut); font-size:14px; }
+  details { margin-top:24px; border-top:1px solid var(--line); padding-top:12px; }
+  summary { cursor:pointer; color:var(--mut); font-size:14px; }
+  #qr { margin:12px 0; background:#fff; display:inline-block; padding:8px; border-radius:8px; line-height:0; }
+  #link { width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font-size:12px; }
+  .hint { font-size:13px; color:var(--mut); }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>copypast</h1><span id="st">đang nối…</span></header>
+
+  <textarea id="tx" placeholder="Dán lệnh vào đây rồi bấm Gửi — hoặc bấm “Dán &amp; gửi”"></textarea>
+  <div class="row">
+    <button id="bPaste" class="primary">Dán &amp; gửi</button>
+    <button id="bSend">Gửi</button>
+  </div>
+  <div id="msg"></div>
+
+  <h2>Đã nhận (bấm vào để copy)</h2>
+  <ul id="list"><li class="empty" style="cursor:default">Chưa có gì.</li></ul>
+
+  <details id="pair">
+    <summary>Ghép thiết bị</summary>
+    <p class="hint">Mở đúng đường link này trên thiết bị kia (quét mã QR bằng camera iPhone). Ai có link là đọc được nội dung, đừng chia sẻ.</p>
+    <div id="qr"></div>
+    <input id="link" readonly>
+    <div class="row"><button id="bLink">Copy link</button><button id="bNew">Tạo phòng mới</button></div>
+  </details>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+(async () => {
+  const RELAY = 'https://ntfy.sh';
+  const MAX_BYTES = 2800;                 // ntfy giới hạn 4096 byte/tin, sau mã hoá + base64
+  const $ = id => document.getElementById(id);
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const b64 = u8 => btoa(String.fromCharCode(...u8));
+  const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const rand = n => crypto.getRandomValues(new Uint8Array(n));
+  const hex = u8 => [...u8].map(b => b.toString(16).padStart(2, '0')).join('');
+  const sha = async s => new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)));
+
+  // --- phòng: mã bí mật nằm sau dấu # (không bao giờ gửi lên máy chủ) ---
+  let secret = location.hash.slice(1);
+  let fresh = false;
+  if (!/^[0-9a-f]{32}$/.test(secret)) {
+    secret = '';
+    try { secret = localStorage.getItem('cp_secret') || ''; } catch {}
+    if (!/^[0-9a-f]{32}$/.test(secret)) { secret = hex(rand(16)); fresh = true; }
+    history.replaceState(null, '', '#' + secret);
+  }
+  try { localStorage.setItem('cp_secret', secret); } catch {}
+  const me = hex(rand(4));
+  const topic = 'cp_' + hex(await sha('topic:' + secret)).slice(0, 32);
+  const key = await crypto.subtle.importKey('raw', await sha('key:' + secret), 'AES-GCM', false, ['encrypt', 'decrypt']);
+
+  const seal = async obj => {
+    const iv = rand(12);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj))));
+    const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
+    return b64(out);
+  };
+  const open = async s => {
+    const raw = unb64(s);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, key, raw.slice(12));
+    return JSON.parse(dec.decode(pt));
+  };
+
+  // --- giao diện ---
+  const say = (t, err) => { $('msg').textContent = t; $('msg').className = err ? 'err' : ''; };
+  const copy = async text => { await navigator.clipboard.writeText(text); };
+
+  function addItem(text, mine, ts, autoCopied) {
+    const list = $('list');
+    const empty = list.querySelector('.empty'); if (empty) empty.remove();
+    const li = document.createElement('li');
+    const pre = document.createElement('pre'); pre.textContent = text;
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const left = document.createElement('span');
+    left.textContent = new Date(ts * 1000).toLocaleTimeString('vi-VN') + (mine ? ' · máy này gửi' : '');
+    const right = document.createElement('span');
+    if (autoCopied) { const b = document.createElement('b'); b.textContent = 'đã tự copy'; right.append(b); }
+    meta.append(left, right); li.append(pre, meta);
+    if (!mine) li.className = 'new';
+    li.onclick = async () => {
+      try { await copy(text); right.innerHTML = '<b>đã copy</b>'; }
+      catch { right.textContent = 'không copy được, bôi đen rồi Ctrl+C'; }
+    };
+    list.prepend(li);
+    while (list.children.length > 30) list.lastChild.remove();
+  }
+
+  // --- gửi ---
+  async function send(text) {
+    if (!text.trim()) return say('Chưa có nội dung.', true);
+    if (enc.encode(text).length > MAX_BYTES) return say('Dài quá (tối đa khoảng ' + MAX_BYTES + ' byte). Chia nhỏ ra giúp.', true);
+    say('Đang gửi…');
+    try {
+      const r = await fetch(RELAY + '/' + topic, { method: 'POST', body: await seal({ t: text, s: me }) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      $('tx').value = '';
+      say('Đã gửi ' + text.length + ' ký tự.');
+    } catch (e) { say('Gửi lỗi: ' + e.message, true); }
+  }
+  $('bSend').onclick = () => send($('tx').value);
+  $('bPaste').onclick = async () => {
+    try { send(await navigator.clipboard.readText()); }
+    catch { say('Trình duyệt không cho đọc clipboard. Dán tay vào ô rồi bấm Gửi.', true); $('tx').focus(); }
+  };
+  $('tx').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send($('tx').value); });
+
+  // --- nhận ---
+  const seen = new Set();
+  let n = 0;
+  function listen() {
+    const es = new EventSource(RELAY + '/' + topic + '/sse?since=10m');
+    es.onopen = () => { $('st').textContent = 'đã nối'; $('st').className = 'on'; };
+    es.onerror = () => { $('st').textContent = 'mất kết nối, đang nối lại…'; $('st').className = ''; };
+    es.onmessage = async ev => {
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.event !== 'message' || seen.has(m.id)) return;
+      seen.add(m.id);
+      let p; try { p = await open(m.message); } catch { return; }
+      const mine = p.s === me;
+      let auto = false;
+      const isLive = Date.now() / 1000 - m.time < 15;
+      if (!mine && isLive) {
+        try { await copy(p.t); auto = true; } catch {}
+        document.title = '(' + (++n) + ') copypast';
+      }
+      addItem(p.t, mine, m.time, auto);
+    };
+  }
+  listen();
+  window.addEventListener('focus', () => { n = 0; document.title = 'copypast'; });
+
+  // --- ghép thiết bị ---
+  $('link').value = location.href;
+  if (typeof qrcode === 'function' && location.protocol.startsWith('http')) {
+    const q = qrcode(0, 'M'); q.addData(location.href); q.make();
+    $('qr').innerHTML = q.createSvgTag({ cellSize: 5, margin: 0 });
+  } else { $('qr').remove(); }
+  if (fresh) $('pair').open = true;
+  $('bLink').onclick = async () => { try { await copy(location.href); say('Đã copy link.'); } catch { $('link').select(); } };
+  $('bNew').onclick = () => { try { localStorage.removeItem('cp_secret'); } catch {} location.hash = ''; location.reload(); };
+})();
+</script>
+</body>
+</html>
